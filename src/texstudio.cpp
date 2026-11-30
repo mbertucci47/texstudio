@@ -2767,7 +2767,7 @@ void Texstudio::fileNewFromTemplate()
 	TemplateManager tmplMgr;
 	connectUnique(&tmplMgr, SIGNAL(editRequested(QString)), this, SLOT(templateEdit(QString)));
 
-	TemplateSelector *dialog = tmplMgr.createLatexTemplateDialog();
+    QScopedPointer<TemplateSelector> dialog(tmplMgr.createLatexTemplateDialog());
 	if (!dialog->exec()) return;
 
 	TemplateHandle th = dialog->selectedTemplate();
@@ -2834,7 +2834,6 @@ void Texstudio::fileNewFromTemplate()
 
 		emit infoNewFromTemplate();
 	}
-	delete dialog;
 }
 /*!
  * \brief insert table template
@@ -6538,124 +6537,126 @@ bool Texstudio::runCommandAsyncFwd(const QString &unparsedCommandLine, const QFi
 
 void Texstudio::runInternalPdfViewer(const QFileInfo &master, const QString &options)
 {
+    // clear potential preview information from previous runs
+    embeddedPreviewFile.clear();
+    embeddedPreviewSource.text.clear();
 #ifndef NO_POPPLER_PREVIEW
-	QStringList ol = BuildManager::splitOptions(options);
-	QString pdfFile;
-	for (int i = ol.size() - 1; i >= 0; i--) {
-		if (!ol[i].startsWith("-")) {
-			if (pdfFile.isNull()) pdfFile = dequoteStr(ol[i]);
-			ol.removeAt(i);
-		} else if (ol[i].startsWith("--")) ol[i] = ol[i].mid(2);
-		else ol[i] = ol[i].mid(1);
-	}
-	bool preserveExisting = ol.contains("preserve-existing");                  //completely ignore all existing internal viewers
-	bool preserveExistingEmbedded = ol.contains("preserve-existing-embedded"); //completely ignore all existing embedded internal viewers
-	bool preserveExistingWindowed = ol.contains("preserve-existing-windowed"); //completely ignore all existing windowed internal viewers
-	bool preserveDuplicates = ol.contains("preserve-duplicates");              //open the document only in one pdf viewer
-	bool embedded = ol.contains("embedded");                                   //if a new pdf viewer is opened, use the embedded mode
-	bool windowed = ol.contains("windowed");                                   //if a new pdf viewer is opened, use the windowed mode (default)
-	bool closeAll = ol.contains("close-all");                                  //close all existing viewers
-	bool closeEmbedded = closeAll || ol.contains("close-embedded");            //close all embedded existing viewer
-	bool closeWindowed = closeAll || ol.contains("close-windowed");            //close all windowed existing viewer
+    QStringList ol = BuildManager::splitOptions(options);
+    QString pdfFile;
+    for (int i = ol.size() - 1; i >= 0; i--) {
+        if (!ol[i].startsWith("-")) {
+            if (pdfFile.isNull()) pdfFile = dequoteStr(ol[i]);
+            ol.removeAt(i);
+        } else if (ol[i].startsWith("--")) ol[i] = ol[i].mid(2);
+        else ol[i] = ol[i].mid(1);
+    }
+    bool preserveExisting = ol.contains("preserve-existing");                  //completely ignore all existing internal viewers
+    bool preserveExistingEmbedded = ol.contains("preserve-existing-embedded"); //completely ignore all existing embedded internal viewers
+    bool preserveExistingWindowed = ol.contains("preserve-existing-windowed"); //completely ignore all existing windowed internal viewers
+    bool preserveDuplicates = ol.contains("preserve-duplicates");              //open the document only in one pdf viewer
+    bool embedded = ol.contains("embedded");                                   //if a new pdf viewer is opened, use the embedded mode
+    bool windowed = ol.contains("windowed");                                   //if a new pdf viewer is opened, use the windowed mode (default)
+    bool closeAll = ol.contains("close-all");                                  //close all existing viewers
+    bool closeEmbedded = closeAll || ol.contains("close-embedded");            //close all embedded existing viewer
+    bool closeWindowed = closeAll || ol.contains("close-windowed");            //close all windowed existing viewer
 
-	bool autoClose;
-	if (embedded) autoClose = ! ol.contains("no-auto-close");                  //Don't close the viewer, if the corresponding document is closed
-	else autoClose = ol.contains("auto-close");                                //Close the viewer, if the corresponding document is closed
+    bool autoClose;
+    if (embedded) autoClose = ! ol.contains("no-auto-close");                  //Don't close the viewer, if the corresponding document is closed
+    else autoClose = ol.contains("auto-close");                                //Close the viewer, if the corresponding document is closed
 
-	PDFDocument::DisplayFlags displayPolicy = PDFDocument::FocusWindowed | PDFDocument::Raise;
-	if (ol.contains("no-focus")) displayPolicy &= ~PDFDocument::Focus;
-	else if (ol.contains("focus")) displayPolicy |= PDFDocument::Focus;
-	if (ol.contains("no-foreground")) displayPolicy &= ~PDFDocument::Raise;
-	else if (ol.contains("foreground")) displayPolicy |= PDFDocument::Raise;
+    PDFDocument::DisplayFlags displayPolicy = PDFDocument::FocusWindowed | PDFDocument::Raise;
+    if (ol.contains("no-focus")) displayPolicy &= ~PDFDocument::Focus;
+    else if (ol.contains("focus")) displayPolicy |= PDFDocument::Focus;
+    if (ol.contains("no-foreground")) displayPolicy &= ~PDFDocument::Raise;
+    else if (ol.contains("foreground")) displayPolicy |= PDFDocument::Raise;
 
-	if (!(embedded || windowed || closeEmbedded || closeWindowed)) windowed = true; //default
+    if (!(embedded || windowed || closeEmbedded || closeWindowed)) windowed = true; //default
 
-	//embedded/windowed are mutual exclusive
-	//no viewer will be opened, if one already exist (unless it was closed by a explicitely given close command)
-
-
-	QList<PDFDocument *> oldPDFs = PDFDocument::documentList();
-
-	if (preserveExisting) oldPDFs.clear();
-	if (preserveExistingWindowed)
-		for (int i = oldPDFs.size() - 1; i >= 0; i--)
-			if (!oldPDFs[i]->embeddedMode)
-				oldPDFs.removeAt(i);
-	if (preserveExistingEmbedded)
-		for (int i = oldPDFs.size() - 1; i >= 0; i--)
-			if (oldPDFs[i]->embeddedMode)
-				oldPDFs.removeAt(i);
-	for (int i = oldPDFs.size() - 1; i >= 0; i--)
-		if (oldPDFs[i]->ignoreSynchronization())
-			oldPDFs.removeAt(i);
-
-	//if closing and opening is set, reuse the first document (reuse = optimization, so it does not close a viewer and creates an equal viewer afterwards)
-	PDFDocument *reuse = nullptr;
-	if ((embedded || windowed) && (closeEmbedded || closeWindowed) && !oldPDFs.isEmpty() ) {
-		for (int i = 0; i < oldPDFs.size(); i++)
-			if (oldPDFs[i]->embeddedMode == embedded) {
-				reuse = oldPDFs.takeAt(i);
-				break;
-			}
-	}
-
-	//close old
-	for (int i = oldPDFs.size() - 1; i >= 0; i--)
-		if ( (oldPDFs[i]->embeddedMode && closeEmbedded) ||
-		     (!oldPDFs[i]->embeddedMode && closeWindowed) ){
-		        oldPDFs[i]->close();
-			oldPDFs.removeAt(i);
-		}
+    //embedded/windowed are mutual exclusive
+    //no viewer will be opened, if one already exist (unless it was closed by a explicitely given close command)
 
 
-	//open new
-	if (!embedded && !windowed) return;
+    QList<PDFDocument *> oldPDFs = PDFDocument::documentList();
 
-	if (reuse) oldPDFs.insert(0, reuse);
-	if (oldPDFs.isEmpty()) {
-		PDFDocument *doc = qobject_cast<PDFDocument *>(newPdfPreviewer(embedded));
-		REQUIRE(doc);
-		doc->autoClose = autoClose;
-		oldPDFs << doc;
-                changePDFIconSize(configManager.guiPDFToolbarIconSize);
-	}
+    if (preserveExisting) oldPDFs.clear();
+    if (preserveExistingWindowed)
+        for (int i = oldPDFs.size() - 1; i >= 0; i--)
+            if (!oldPDFs[i]->embeddedMode)
+                oldPDFs.removeAt(i);
+    if (preserveExistingEmbedded)
+        for (int i = oldPDFs.size() - 1; i >= 0; i--)
+            if (oldPDFs[i]->embeddedMode)
+                oldPDFs.removeAt(i);
+    for (int i = oldPDFs.size() - 1; i >= 0; i--)
+        if (oldPDFs[i]->ignoreSynchronization())
+            oldPDFs.removeAt(i);
 
-	if (pdfFile.isNull()) {
-		pdfFile = master.completeBaseName() + ".pdf";
-	}
+    //if closing and opening is set, reuse the first document (reuse = optimization, so it does not close a viewer and creates an equal viewer afterwards)
+    PDFDocument *reuse = nullptr;
+    if ((embedded || windowed) && (closeEmbedded || closeWindowed) && !oldPDFs.isEmpty() ) {
+        for (int i = 0; i < oldPDFs.size(); i++)
+            if (oldPDFs[i]->embeddedMode == embedded) {
+                reuse = oldPDFs.takeAt(i);
+                break;
+            }
+    }
+
+    //close old
+    for (int i = oldPDFs.size() - 1; i >= 0; i--){
+        if ( (oldPDFs[i]->embeddedMode && closeEmbedded) ||
+             (!oldPDFs[i]->embeddedMode && closeWindowed) ){
+            oldPDFs[i]->close();
+            oldPDFs.removeAt(i);
+        }
+    }
+
+    //open new
+    if (!embedded && !windowed) return;
+
+    if (reuse) oldPDFs.insert(0, reuse);
+    if (oldPDFs.isEmpty()) {
+        PDFDocument *doc = qobject_cast<PDFDocument *>(newPdfPreviewer(embedded));
+        REQUIRE(doc);
+        doc->autoClose = autoClose;
+        oldPDFs << doc;
+        changePDFIconSize(configManager.guiPDFToolbarIconSize);
+    }
+
+    if (pdfFile.isNull()) {
+        pdfFile = master.completeBaseName() + ".pdf";
+    }
     if(!QFileInfo(pdfFile).isAbsolute() || !QFileInfo(pdfFile).isReadable()){
         pdfFile = buildManager.findCompiledFile(pdfFile, master); // don't search if file name is given as absolute path and exists
     }
-	int ln = 0;
-	int col = 0;
-	if (currentEditorView()) {
-		col = currentEditorView()->editor->cursor().columnNumber();
-		ln = currentEditorView()->editor->cursor().lineNumber();
-		int originalLineNumber = currentEditorView()->document->lineToLineSnapshotLineNumber(currentEditorView()->editor->cursor().line());
-		if (originalLineNumber >= 0) ln = originalLineNumber;
-	}
-	foreach (PDFDocument *viewer, oldPDFs) {
-		viewer->loadFile(pdfFile, master, displayPolicy);
-		int pg = viewer->syncFromSource(getCurrentFileName(), ln, col, displayPolicy);
-		viewer->fillRenderCache(pg);
+    int ln = 0;
+    int col = 0;
+    if (currentEditorView()) {
+        col = currentEditorView()->editor->cursor().columnNumber();
+        ln = currentEditorView()->editor->cursor().lineNumber();
+        int originalLineNumber = currentEditorView()->document->lineToLineSnapshotLineNumber(currentEditorView()->editor->cursor().line());
+        if (originalLineNumber >= 0) ln = originalLineNumber;
+    }
+    foreach (PDFDocument *viewer, oldPDFs) {
+        viewer->loadFile(pdfFile, master, displayPolicy);
+        int pg = viewer->syncFromSource(getCurrentFileName(), ln, col, displayPolicy);
+        viewer->fillRenderCache(pg);
         if (viewer->embeddedMode && configManager.viewerEnlarged) {
-			viewer->setStateEnlarged(true);
+            viewer->setStateEnlarged(true);
             centralVSplitter->hide();
-		}
-		if (preserveDuplicates) break;
-	}
-	setEnabledMenusEnlargeShrink(embedded && !configManager.viewerEnlarged, embedded && configManager.viewerEnlarged);
+        }
+        if (preserveDuplicates) break;
+    }
+    setEnabledMenusEnlargeShrink(embedded && !configManager.viewerEnlarged, embedded && configManager.viewerEnlarged);
 #if defined Q_OS_MAC
-	if (embedded)
-		setMenuBar(configManager.menuParentsBar);
+    if (embedded)
+        setMenuBar(configManager.menuParentsBar);
 #endif
 
 #else
-	Q_UNUSED(master)
-	Q_UNUSED(options)
-	UtilsUi::txsCritical(tr("You have called the command to open the internal pdf viewer.\nHowever, you are using a version of TeXstudio that was compiled without the internal pdf viewer."));
+    Q_UNUSED(master)
+    Q_UNUSED(options)
+    UtilsUi::txsCritical(tr("You have called the command to open the internal pdf viewer.\nHowever, you are using a version of TeXstudio that was compiled without the internal pdf viewer."));
 #endif
-
 }
 
 bool Texstudio::checkProgramPermission(const QString &program, const QString &cmdId, LatexDocument *master)
@@ -9339,55 +9340,78 @@ QList<int> Texstudio::findOccurencesApproximate(QString line, const QString &gue
 void Texstudio::syncFromViewer(const QString &fileName, int line, bool activate, const QString &guessedWord)
 {
     QWidget *w = focusWidget();
-	if (!activateEditorForFile(fileName, true, activate)) {
-		bool success = load(fileName);
-		if (!activate)
-			w->setFocus();  // restore focus
-		if (!success) return;
-	}
-	shrinkEmbeddedPDFViewer();
+    QString fn=fileName;
+    if(!embeddedPreviewFile.isEmpty() && !embeddedPreviewSource.text.isEmpty()){
+        fn=embeddedPreviewFile;
+        QString firstLine=embeddedPreviewSource.text.section('\n',0,0);
+        // find line offset in tmp tex file
+        QFile tf(fileName);
+        if(tf.open(QIODevice::ReadOnly | QIODevice::Text)){
+            int embeddedPreviewLineOffset=-1;
+            int i=0;
+            QTextStream in(&tf);
+            while(!in.atEnd()){
+                QString l = in.readLine();
+                if(l==firstLine){
+                    embeddedPreviewLineOffset=i;
+                    break;
+                }
+                ++i;
+            }
+            if(embeddedPreviewLineOffset>=0){
+                line= line - embeddedPreviewLineOffset  + embeddedPreviewSource.fromLine;
+            }
+        }
+    }
+    if (!activateEditorForFile(fn, true, activate)) {
+        bool success = load(fn);
+        if (!activate)
+            w->setFocus();  // restore focus
+        if (!success) return;
+    }
+    shrinkEmbeddedPDFViewer();
 
-	QDocumentLine l = currentEditorView()->document->lineFromLineSnapshot(line);
-	if (l.isValid()) {
-		int originalLineNumber = currentEditorView()->document->indexOf(l, line);
-		if (originalLineNumber >= 0) line = originalLineNumber;
-	}
+    QDocumentLine l = currentEditorView()->document->lineFromLineSnapshot(line);
+    if (l.isValid()) {
+        int originalLineNumber = currentEditorView()->document->indexOf(l, line);
+        if (originalLineNumber >= 0) line = originalLineNumber;
+    }
 
-	gotoLine(line, 0, nullptr, QEditor::Navigation, activate);
-	Q_ASSERT(currentEditor());
+    gotoLine(line, 0, nullptr, QEditor::Navigation, activate);
+    Q_ASSERT(currentEditor());
 
-	// guessedWord may appear multiple times -> we highlight them all
-	QList<int> columns = findOccurencesApproximate(currentEditor()->cursor().line().text(), guessedWord);
+    // guessedWord may appear multiple times -> we highlight them all
+    QList<int> columns = findOccurencesApproximate(currentEditor()->cursor().line().text(), guessedWord);
 
-	if (columns.isEmpty() || guessedWord.isEmpty()) {
-		// highlight complete line
-		QDocumentCursor highlight(currentEditor()->document(), line, 0);
-		highlight.movePosition(1, QDocumentCursor::EndOfLine, QDocumentCursor::KeepAnchor);
-		currentEditorView()->temporaryHighlight(highlight);
-	} else {
-		// highlight all found positions
-		QDocumentCursor highlight(currentEditor()->document(), line, 0);
-		foreach (int col, columns) {
-			int cursorCol = col + guessedWord.length() / 2;
-			highlight.setColumnNumber(cursorCol);
-			highlight.movePosition(1, QDocumentCursor::StartOfWord, QDocumentCursor::MoveAnchor);
-			highlight.movePosition(1, QDocumentCursor::EndOfWord, QDocumentCursor::KeepAnchor);
-			if (!highlight.hasSelection()) { // fallback, if we are not at a word
-				highlight.setColumnNumber(cursorCol);
-				highlight.movePosition(1, QDocumentCursor::PreviousCharacter, QDocumentCursor::MoveAnchor);
-				highlight.movePosition(1, QDocumentCursor::NextCharacter, QDocumentCursor::KeepAnchor);
-			}
-			currentEditor()->setCursorPosition(currentEditor()->cursor().lineNumber(), cursorCol, false);
-			currentEditor()->ensureCursorVisible(QEditor::KeepSurrounding | QEditor::ExpandFold);
-			currentEditorView()->temporaryHighlight(highlight);
-		}
-	}
+    if (columns.isEmpty() || guessedWord.isEmpty()) {
+        // highlight complete line
+        QDocumentCursor highlight(currentEditor()->document(), line, 0);
+        highlight.movePosition(1, QDocumentCursor::EndOfLine, QDocumentCursor::KeepAnchor);
+        currentEditorView()->temporaryHighlight(highlight);
+    } else {
+        // highlight all found positions
+        QDocumentCursor highlight(currentEditor()->document(), line, 0);
+        foreach (int col, columns) {
+            int cursorCol = col + guessedWord.length() / 2;
+            highlight.setColumnNumber(cursorCol);
+            highlight.movePosition(1, QDocumentCursor::StartOfWord, QDocumentCursor::MoveAnchor);
+            highlight.movePosition(1, QDocumentCursor::EndOfWord, QDocumentCursor::KeepAnchor);
+            if (!highlight.hasSelection()) { // fallback, if we are not at a word
+                highlight.setColumnNumber(cursorCol);
+                highlight.movePosition(1, QDocumentCursor::PreviousCharacter, QDocumentCursor::MoveAnchor);
+                highlight.movePosition(1, QDocumentCursor::NextCharacter, QDocumentCursor::KeepAnchor);
+            }
+            currentEditor()->setCursorPosition(currentEditor()->cursor().lineNumber(), cursorCol, false);
+            currentEditor()->ensureCursorVisible(QEditor::KeepSurrounding | QEditor::ExpandFold);
+            currentEditorView()->temporaryHighlight(highlight);
+        }
+    }
 
-	if (activate) {
-		raise();
-		show();
-		activateWindow();
-		if (isMinimized()) showNormal();
+    if (activate) {
+        raise();
+        show();
+        activateWindow();
+        if (isMinimized()) showNormal();
     }else{
         w->setFocus();  // restore focus
     }
@@ -9489,100 +9513,104 @@ void Texstudio::saveEditorCursorToHistory(LatexEditorView *edView)
 
 void Texstudio::previewLatex()
 {
-	if (!currentEditorView()) return;
+    if (!currentEditorView()) return;
     LatexEditorView *edView=currentEditorView();
     QEditor *editor=edView->editor;
 
-	// get selection
+    // get selection
     QDocumentCursor c = editor->cursor();
 
-	QDocumentCursor previewc;
-	if (c.hasSelection()) {
-		previewc = c; //X o riginalText = c.selectedText();
-	} else {
+    QDocumentCursor previewc;
+    if (c.hasSelection()) {
+        previewc = c; //X o riginalText = c.selectedText();
+    } else {
         if (edView->getLineRowforContexMenu()>=0) {
             c.moveTo(edView->getLineRowforContexMenu(), edView->getLineColforContexMenu());
         }
-		// math context
-		QSet<int> mathFormats = QSet<int>() << m_formats->id("numbers") << m_formats->id("math-keyword") << m_formats->id("align-ampersand");
-		QSet<int> lineEndFormats = QSet<int>() << m_formats->id("keyword") /* newline char */ << m_formats->id("comment");
-		mathFormats.remove(0); // keep only valid entries in list
-		lineEndFormats.remove(0);
+        // math context
+        QSet<int> mathFormats = QSet<int>() << m_formats->id("numbers") << m_formats->id("math-keyword") << m_formats->id("align-ampersand");
+        QSet<int> lineEndFormats = QSet<int>() << m_formats->id("keyword") /* newline char */ << m_formats->id("comment");
+        mathFormats.remove(0); // keep only valid entries in list
+        lineEndFormats.remove(0);
         previewc = edView->findFormatsBegin(c, mathFormats, lineEndFormats);
         previewc = edView->parenthizedTextSelection(previewc);
-	}
-	if (!previewc.hasSelection()) {
-		// special handling for cusor in the middle of \[ or \]
-		if (c.previousChar() == '\\' && (c.nextChar() == '[' || c.nextChar() == ']')) {
-			c.movePosition(1, QDocumentCursor::PreviousCharacter);
+    }
+    if (!previewc.hasSelection()) {
+        // special handling for cusor in the middle of \[ or \]
+        if (c.previousChar() == '\\' && (c.nextChar() == '[' || c.nextChar() == ']')) {
+            c.movePosition(1, QDocumentCursor::PreviousCharacter);
             previewc = edView->parenthizedTextSelection(c);
-		}
-	}
-        if (!previewc.hasSelection()) {
-            // in environment delimiter (\begin{env} or \end{env})
-            QString command;
-            Token tk = Parsing::getTokenAtCol(c.line().handle(), c.columnNumber());
-            if (tk.type != Token::none)
-                command = tk.getText();
-            if (tk.type == Token::env || tk.type == Token::beginEnv ) {
-                TokenList tl = c.line().handle()->getCookieLocked(QDocumentLine::LEXER_COOKIE).value<TokenList>();
-                tk=Parsing::getCommandTokenFromToken(tl,tk);
-                c.setColumnNumber(tk.start);
-                previewc = edView->parenthizedTextSelection(c);
-            }
-            if (tk.type == Token::command && (command == "\\begin" || command == "\\end")) {
-                c.setColumnNumber(tk.start);
-                previewc = edView->parenthizedTextSelection(c);
-            }
         }
-        if (!previewc.hasSelection()) {
-            // already at parenthesis
-            previewc = edView->parenthizedTextSelection(editor->cursor());
+    }
+    if (!previewc.hasSelection()) {
+        // in environment delimiter (\begin{env} or \end{env})
+        QString command;
+        Token tk = Parsing::getTokenAtCol(c.line().handle(), c.columnNumber());
+        if (tk.type != Token::none)
+            command = tk.getText();
+        if (tk.type == Token::env || tk.type == Token::beginEnv ) {
+            TokenList tl = c.line().handle()->getCookieLocked(QDocumentLine::LEXER_COOKIE).value<TokenList>();
+            tk=Parsing::getCommandTokenFromToken(tl,tk);
+            c.setColumnNumber(tk.start);
+            previewc = edView->parenthizedTextSelection(c);
         }
-	if (!previewc.hasSelection()) return;
+        if (tk.type == Token::command && (command == "\\begin" || command == "\\end")) {
+            c.setColumnNumber(tk.start);
+            previewc = edView->parenthizedTextSelection(c);
+        }
+    }
+    if (!previewc.hasSelection()) {
+        // already at parenthesis
+        previewc = edView->parenthizedTextSelection(editor->cursor());
+    }
+    if (!previewc.hasSelection()) return;
 
-	showPreview(previewc, true);
+    showPreview(previewc, true);
 
 }
 
 void Texstudio::previewAvailable(const QString &imageFile, const PreviewSource &source)
 {
-	QPixmap pixmap;
+    QPixmap pixmap;
     qreal devPixelRatio = 1.0;
 
     devPixelRatio = devicePixelRatio();
 
-	double scale = configManager.segmentPreviewScalePercent / 100.;
-	double min = 0.2;
-	double max = 100;
-	scale = qMax(min, qMin(max, scale)) * devPixelRatio;
-	bool fromPDF = false;
+    double scale = configManager.segmentPreviewScalePercent / 100.;
+    double min = 0.2;
+    double max = 100;
+    scale = qMax(min, qMin(max, scale)) * devPixelRatio;
+    bool fromPDF = false;
 
 #ifndef NO_POPPLER_PREVIEW
-	fromPDF = imageFile.toLower().endsWith(".pdf");
-	if (fromPDF) {
-		// special treatment for pdf files (embedded pdf mode)
-		if (configManager.previewMode == ConfigManager::PM_EMBEDDED) {
-			runInternalCommand("txs:///view-pdf-internal", QFileInfo(imageFile), "--embedded");
-			if (currentEditorView())
-				currentEditorView()->setFocus();
-			return;
-		} else {
+    fromPDF = imageFile.toLower().endsWith(".pdf");
+    if (fromPDF) {
+        // special treatment for pdf files (embedded pdf mode)
+        if (configManager.previewMode == ConfigManager::PM_EMBEDDED) {
+            runInternalCommand("txs:///view-pdf-internal", QFileInfo(imageFile), "--embedded");
+            if (currentEditorView()){
+                currentEditorView()->setFocus();
+                // remember source view & position
+                embeddedPreviewSource=source;
+                embeddedPreviewFile=currentEditorView()->getDocument()->getFileName();
+            }
+            return;
+        } else {
             std::unique_ptr<Poppler::Document> document(Poppler::Document::load(imageFile));
             if (!document)
                 return;
             std::unique_ptr<Poppler::Page> page(document->page(0));
             if (!page)
                 return;
-			document->setRenderHint(Poppler::Document::Antialiasing);
-			document->setRenderHint(Poppler::Document::TextAntialiasing);
-			double c = 1.25;  // empirical correction factor because pdf images are smaller than dvipng images. TODO: is logicalDpiX correct?
+            document->setRenderHint(Poppler::Document::Antialiasing);
+            document->setRenderHint(Poppler::Document::TextAntialiasing);
+            double c = 1.25;  // empirical correction factor because pdf images are smaller than dvipng images. TODO: is logicalDpiX correct?
             pixmap = QPixmap::fromImage(page->renderToImage(qRound(scale*logicalDpiX() * c), qRound(scale*logicalDpiY() * c)));
             previewCache.insert(source.text,pixmap);
-		}
-	}
+        }
+    }
 #endif
-	if (!fromPDF) {
+    if (!fromPDF) {
         if(imageFile.isEmpty()){
             // cached
             previewCache.find(source.text,&pixmap);
@@ -9595,66 +9623,66 @@ void Texstudio::previewAvailable(const QString &imageFile, const PreviewSource &
                 pixmap = pixmap.scaledToWidth(qRound(scale*pixmap.width()), Qt::SmoothTransformation);
             }
         }
-	}
+    }
 
     if (devPixelRatio > 1.01 || devPixelRatio<0.99) {
-		pixmap.setDevicePixelRatio(devPixelRatio);
-	}
+        pixmap.setDevicePixelRatio(devPixelRatio);
+    }
 
-	if (configManager.previewMode == ConfigManager::PM_BOTH ||
-	        configManager.previewMode == ConfigManager::PM_PANEL ||
-	        (configManager.previewMode == ConfigManager::PM_TOOLTIP_AS_FALLBACK && outputView->isPreviewPanelVisible())) {
-		outputView->showPage(outputView->PREVIEW_PAGE);
-		outputView->previewLatex(pixmap);
-	}
-	if (configManager.previewMode == ConfigManager::PM_BOTH ||
-	        configManager.previewMode == ConfigManager::PM_TOOLTIP ||
+    if (configManager.previewMode == ConfigManager::PM_BOTH ||
+            configManager.previewMode == ConfigManager::PM_PANEL ||
+            (configManager.previewMode == ConfigManager::PM_TOOLTIP_AS_FALLBACK && outputView->isPreviewPanelVisible())) {
+        outputView->showPage(outputView->PREVIEW_PAGE);
+        outputView->previewLatex(pixmap);
+    }
+    if (configManager.previewMode == ConfigManager::PM_BOTH ||
+            configManager.previewMode == ConfigManager::PM_TOOLTIP ||
             (source.atCursor && configManager.previewMode == ConfigManager::PM_INLINE)  || // respect preview setting, except for INLINE
-	        (configManager.previewMode == ConfigManager::PM_TOOLTIP_AS_FALLBACK && !outputView->isPreviewPanelVisible()) ||
+            (configManager.previewMode == ConfigManager::PM_TOOLTIP_AS_FALLBACK && !outputView->isPreviewPanelVisible()) ||
             (source.fromLine < 0 && !source.atCursor)) { // completer preview
         QPointF p;
-		if (source.atCursor)
-			p = currentEditorView()->getHoverPosistion();
-		else
+        if (source.atCursor)
+            p = currentEditorView()->getHoverPosistion();
+        else
             p = currentEditorView()->editor->mapToGlobal(currentEditorView()->editor->mapFromContents(currentEditorView()->editor->cursor().documentPosition().toPoint()));
 
-		QRect screen = QGuiApplication::primaryScreen()->geometry();
-		int w = pixmap.width();
-		if (w > screen.width()) w = screen.width() - 2;
+        QRect screen = QGuiApplication::primaryScreen()->geometry();
+        int w = pixmap.width();
+        if (w > screen.width()) w = screen.width() - 2;
         int w_calculated=qRound(1.0*w / devPixelRatio); //pixmap shown with reduced width to be pixel perfect again
-		if (!fromPDF) {
-                QToolTip::showText(p.toPoint(), QString("<img src=\"" + imageFile + "\" width=%1 />").arg(w_calculated), nullptr);
-		} else {
-			QString text;
+        if (!fromPDF) {
+            QToolTip::showText(p.toPoint(), QString("<img src=\"" + imageFile + "\" width=%1 />").arg(w_calculated), nullptr);
+        } else {
+            QString text;
 
             text = getImageAsText(pixmap, w_calculated);
 
-			if (completerPreview) {
-				completerPreview = false;
-				completer->showTooltip(text);
-			} else {
+            if (completerPreview) {
+                completerPreview = false;
+                completer->showTooltip(text);
+            } else {
                 QToolTip::showText(p.toPoint(), text, nullptr);
-			}
+            }
         }
         LatexEditorView::hideTooltipWhenLeavingLine = currentEditorView()->editor->cursor().lineNumber();
-	}
-	if (configManager.previewMode == ConfigManager::PM_INLINE && source.fromLine >= 0) {
-		QDocument *doc = currentEditor()->document();
-		doc->setForceLineWrapCalculation(true);
-		int toLine = qBound(0, source.toLine, doc->lines() - 1);
-		for (int l = source.fromLine; l <= toLine; l++ )
-			if (doc->line(l).getCookie(QDocumentLine::PICTURE_COOKIE).isValid()) {
-				doc->line(l).removeCookie(QDocumentLine::PICTURE_COOKIE);
-				doc->line(l).removeCookie(QDocumentLine::PICTURE_COOKIE_DRAWING_POS);
-				doc->line(l).setFlag(QDocumentLine::LayoutDirty);
-				if (l != toLine) //must not adjust line toLine here, or will recalculate the document height without preview and scroll away if the preview is very height
-					doc->adjustWidth(l);
-			}
-		doc->line(toLine).setCookie(QDocumentLine::PICTURE_COOKIE, QVariant::fromValue<QPixmap>(pixmap));
-		doc->line(toLine).setFlag(QDocumentLine::LayoutDirty);
-		doc->adjustWidth(toLine);
+    }
+    if (configManager.previewMode == ConfigManager::PM_INLINE && source.fromLine >= 0) {
+        QDocument *doc = currentEditor()->document();
+        doc->setForceLineWrapCalculation(true);
+        int toLine = qBound(0, source.toLine, doc->lines() - 1);
+        for (int l = source.fromLine; l <= toLine; l++ )
+            if (doc->line(l).getCookie(QDocumentLine::PICTURE_COOKIE).isValid()) {
+                doc->line(l).removeCookie(QDocumentLine::PICTURE_COOKIE);
+                doc->line(l).removeCookie(QDocumentLine::PICTURE_COOKIE_DRAWING_POS);
+                doc->line(l).setFlag(QDocumentLine::LayoutDirty);
+                if (l != toLine) //must not adjust line toLine here, or will recalculate the document height without preview and scroll away if the preview is very height
+                    doc->adjustWidth(l);
+            }
+        doc->line(toLine).setCookie(QDocumentLine::PICTURE_COOKIE, QVariant::fromValue<QPixmap>(pixmap));
+        doc->line(toLine).setFlag(QDocumentLine::LayoutDirty);
+        doc->adjustWidth(toLine);
         currentEditorView()->updatePanels();
-	}
+    }
 }
 
 void Texstudio::clearPreview()
@@ -9712,224 +9740,224 @@ void Texstudio::clearPreview()
 
 void Texstudio::showImgPreview(const QString &fname)
 {
-	completerPreview = (sender() == completer); // completer needs signal as answer
-	QString imageName = fname;
-	QFileInfo fi(fname);
-	QString suffix;
-	QStringList suffixList;
-	suffixList << "jpg" << "jpeg" << "png" << "pdf";
-	if (fi.exists()) {
-		if (!suffixList.contains(fi.suffix()))
-			return;
-		suffix = fi.suffix();
-	}
+    completerPreview = (sender() == completer); // completer needs signal as answer
+    QString imageName = fname;
+    QFileInfo fi(fname);
+    QString suffix;
+    QStringList suffixList;
+    suffixList << "jpg" << "jpeg" << "png" << "pdf";
+    if (fi.exists()) {
+        if (!suffixList.contains(fi.suffix()))
+            return;
+        suffix = fi.suffix();
+    }
 
-	if (suffix.isEmpty()) {
-		foreach (QString elem, suffixList) {
-			imageName = fname + elem;
-			fi.setFile(imageName);
-			if (fi.exists()) {
-				suffix = elem;
-				break;
-			}
-		}
-	}
+    if (suffix.isEmpty()) {
+        foreach (QString elem, suffixList) {
+            imageName = fname + elem;
+            fi.setFile(imageName);
+            if (fi.exists()) {
+                suffix = elem;
+                break;
+            }
+        }
+    }
 
-	suffixList.clear();
-	suffixList << "jpg" << "jpeg" << "png";
-	if (suffixList.contains(suffix)) {
-		QPoint p;
-		//if(previewEquation)
-		p = currentEditorView()->getHoverPosistion();
-		//else
-		//    p=currentEditorView()->editor->mapToGlobal(currentEditorView()->editor->mapFromContents(currentEditorView()->editor->cursor().documentPosition()));
-		QRect screen = QGuiApplication::primaryScreen()->geometry();
-		QPixmap img(imageName);
-		int w = qMin(img.width(), configManager.editorConfig->maxImageTooltipWidth);
-		w = qMin(w, screen.width() - 8);
-		QString text = QString("<img src=\"" + imageName + "\" width=%1 />").arg(w);
-		if (completerPreview) {
-			completerPreview = false;
-			emit imgPreview(text);
-		} else {
-		        QToolTip::showText(p, text, nullptr);
-			LatexEditorView::hideTooltipWhenLeavingLine = currentEditorView()->editor->cursor().lineNumber();
-		}
-	}
+    suffixList.clear();
+    suffixList << "jpg" << "jpeg" << "png";
+    if (suffixList.contains(suffix)) {
+        QPoint p;
+        //if(previewEquation)
+        p = currentEditorView()->getHoverPosistion();
+        //else
+        //    p=currentEditorView()->editor->mapToGlobal(currentEditorView()->editor->mapFromContents(currentEditorView()->editor->cursor().documentPosition()));
+        QRect screen = QGuiApplication::primaryScreen()->geometry();
+        QPixmap img(imageName);
+        int w = qMin(img.width(), configManager.editorConfig->maxImageTooltipWidth);
+        w = qMin(w, screen.width() - 8);
+        QString text = QString("<img src=\"" + imageName + "\" width=%1 />").arg(w);
+        if (completerPreview) {
+            completerPreview = false;
+            emit imgPreview(text);
+        } else {
+            QToolTip::showText(p, text, nullptr);
+            LatexEditorView::hideTooltipWhenLeavingLine = currentEditorView()->editor->cursor().lineNumber();
+        }
+    }
 #ifndef NO_POPPLER_PREVIEW
-	if (suffix == "pdf") {
-		//render pdf preview
-		PDFRenderManager *renderManager = new PDFRenderManager(this, 1);
-		PDFRenderManager::Error error = PDFRenderManager::NoError;
-		QSharedPointer<Poppler::Document> document = renderManager->loadDocument(imageName, error, "");
-		if (error == PDFRenderManager::NoError) {
-			renderManager->renderToImage(0, this, "showImgPreviewFinished", 20, 20, -1, -1, -1, -1, false, true);
-		} else {
-			delete renderManager;
-		}
-	}
+    if (suffix == "pdf") {
+        //render pdf preview
+        PDFRenderManager *renderManager = new PDFRenderManager(this, 1);
+        PDFRenderManager::Error error = PDFRenderManager::NoError;
+        QSharedPointer<Poppler::Document> document = renderManager->loadDocument(imageName, error, "");
+        if (error == PDFRenderManager::NoError) {
+            renderManager->renderToImage(0, this, "showImgPreviewFinished", 20, 20, -1, -1, -1, -1, false, true);
+        } else {
+            delete renderManager;
+        }
+    }
 #endif
 }
 
 void Texstudio::showImgPreviewFinished(const QPixmap &pm, int page)
 {
-	if (!currentEditorView()) return;
-	Q_UNUSED(page)
-	QPoint p;
-	//if(previewEquation)
-	p = currentEditorView()->getHoverPosistion();
-	//else
-	//    p=currentEditorView()->editor->mapToGlobal(currentEditorView()->editor->mapFromContents(currentEditorView()->editor->cursor().documentPosition()));
-	QRect screen = QGuiApplication::primaryScreen()->geometry();
-	int w = pm.width();
-	if (w > screen.width()) w = screen.width() - 2;
-	QString text;
-	text = getImageAsText(pm, w);
+    if (!currentEditorView()) return;
+    Q_UNUSED(page)
+    QPoint p;
+    //if(previewEquation)
+    p = currentEditorView()->getHoverPosistion();
+    //else
+    //    p=currentEditorView()->editor->mapToGlobal(currentEditorView()->editor->mapFromContents(currentEditorView()->editor->cursor().documentPosition()));
+    QRect screen = QGuiApplication::primaryScreen()->geometry();
+    int w = pm.width();
+    if (w > screen.width()) w = screen.width() - 2;
+    QString text;
+    text = getImageAsText(pm, w);
 
-	if (completerPreview) {
-		emit imgPreview(text);
-	} else {
-	        QToolTip::showText(p, text, nullptr);
-		LatexEditorView::hideTooltipWhenLeavingLine = currentEditorView()->editor->cursor().lineNumber();
-	}
+    if (completerPreview) {
+        emit imgPreview(text);
+    } else {
+        QToolTip::showText(p, text, nullptr);
+        LatexEditorView::hideTooltipWhenLeavingLine = currentEditorView()->editor->cursor().lineNumber();
+    }
 #ifndef NO_POPPLER_PREVIEW
-	PDFRenderManager *renderManager = qobject_cast<PDFRenderManager *>(sender());
-	delete renderManager;
+    PDFRenderManager *renderManager = qobject_cast<PDFRenderManager *>(sender());
+    delete renderManager;
 #endif
 }
 
 void Texstudio::showPreview(const QString &text)
 {
-	completerPreview = (sender() == completer); // completer needs signal as answer
-	LatexEditorView *edView = getEditorViewFromFileName(documents.getCompileFileName()); //todo: temporary compi
-	if (!edView)
-		edView = currentEditorView();
-	if (!edView) return;
-	int m_endingLine = edView->editor->document()->findLineContaining("\\begin{document}", 0, Qt::CaseSensitive);
-	if (m_endingLine < 0) return; // can't create header
+    completerPreview = (sender() == completer); // completer needs signal as answer
+    LatexEditorView *edView = getEditorViewFromFileName(documents.getCompileFileName()); //todo: temporary compi
+    if (!edView)
+        edView = currentEditorView();
+    if (!edView) return;
+    int m_endingLine = edView->editor->document()->findLineContaining("\\begin{document}", 0, Qt::CaseSensitive);
+    if (m_endingLine < 0) return; // can't create header
     // use cache if available
     QPixmap pm;
     if(previewCache.find(text,&pm)){
         previewAvailable("",PreviewSource(text, -1, -1, true));
         return;
     }
-	QStringList header;
-	for (int l = 0; l < m_endingLine; l++)
-		header << edView->editor->document()->line(l).text();
-	QString atBeginDocument = "\n";
-	QString atEndDocument = "\n";
-	BuildManager::Dvi2PngMode dvi2pngModeDerived = buildManager.guessDvi2PngMode();
+    QStringList header;
+    for (int l = 0; l < m_endingLine; l++)
+        header << edView->editor->document()->line(l).text();
+    QString atBeginDocument = "\n";
+    QString atEndDocument = "\n";
+    BuildManager::Dvi2PngMode dvi2pngModeDerived = buildManager.guessDvi2PngMode();
     if (dvi2pngModeDerived>=BuildManager::DPM_EMBEDDED_PDF) {
-		header << "\\usepackage[active,tightpage]{preview}"
-		       << "\\usepackage{varwidth}";
-		atBeginDocument = "\n\\begin{preview}\\begin{varwidth}{\\linewidth}\n";
-		atEndDocument = "\n\\end{varwidth}\\end{preview}\n";
-	}
-	header << "\\pagestyle{empty}";
-	buildManager.preview(header.join("\n"), PreviewSource(text, -1, -1, true), documents.getCompileFileName(), edView->editor->document()->codec(), atBeginDocument, atEndDocument);
+        header << "\\usepackage[active,tightpage]{preview}"
+               << "\\usepackage{varwidth}";
+        atBeginDocument = "\n\\begin{preview}\\begin{varwidth}{\\linewidth}\n";
+        atEndDocument = "\n\\end{varwidth}\\end{preview}\n";
+    }
+    header << "\\pagestyle{empty}";
+    buildManager.preview(header.join("\n"), PreviewSource(text, -1, -1, true), documents.getCompileFileName(), edView->editor->document()->codec(), atBeginDocument, atEndDocument);
 }
 
 void Texstudio::showPreview(const QDocumentCursor &previewc)
 {
-	if (previewQueueOwner != currentEditorView())
-		previewQueue.clear();
-	previewQueueOwner = currentEditorView();
-	previewQueue.insert(previewc.lineNumber());
+    if (previewQueueOwner != currentEditorView())
+        previewQueue.clear();
+    previewQueueOwner = currentEditorView();
+    previewQueue.insert(previewc.lineNumber());
 
-	// mark region which is previewed, or update
-	int sid = previewc.document()->getFormatId("previewSelection");
-	if (sid)
-		updateEmphasizedRegion(previewc, sid);
+    // mark region which is previewed, or update
+    int sid = previewc.document()->getFormatId("previewSelection");
+    if (sid)
+        updateEmphasizedRegion(previewc, sid);
 
-	  previewDelayTimer.start(qMax(40, configManager.autoPreviewDelay));
+    previewDelayTimer.start(qMax(40, configManager.autoPreviewDelay));
     //QTimer::singleShot(qMax(40, configManager.autoPreviewDelay), this, SLOT(showPreviewQueue())); //slow down or it could create thousands of images
 }
 
 void Texstudio::showPreview(const QDocumentCursor &previewc, bool addToList)
 {
-	REQUIRE(currentEditor());
-	REQUIRE(previewc.document() == currentEditor()->document());
+    REQUIRE(currentEditor());
+    REQUIRE(previewc.document() == currentEditor()->document());
 
-	QString originalText = previewc.selectedText();
-	if (originalText == "") return;
-	// get document definitions
-	//preliminary code ...
-	const LatexDocument *rootDoc = documents.getRootDocumentForDoc();
-	if (!rootDoc) return;
-	QStringList header = makePreviewHeader(rootDoc);
-	if (header.isEmpty()) return;
-	QString atBeginDocument = "\n";
-	QString atEndDocument = "\n";
-	BuildManager::Dvi2PngMode dvi2pngModeDerived = buildManager.guessDvi2PngMode();
-	if (dvi2pngModeDerived>=BuildManager::DPM_EMBEDDED_PDF && configManager.previewMode != ConfigManager::PM_EMBEDDED) {
-		header << "\\usepackage[active,tightpage]{preview}"
-			<< "\\usepackage{varwidth}";
-		atBeginDocument = "\n\\begin{preview}\\begin{varwidth}{\\linewidth}\n";
-		atEndDocument = "\n\\end{varwidth}\\end{preview}\n";
-	}
-	header << "\\pagestyle{empty}";
-	PreviewSource ps(originalText, previewc.selectionStart().lineNumber(), previewc.selectionEnd().lineNumber(), false);
-	buildManager.preview(header.join("\n"), ps,  documents.getCompileFileName(), rootDoc->codec(), atBeginDocument, atEndDocument);
+    QString originalText = previewc.selectedText();
+    if (originalText == "") return;
+    // get document definitions
+    //preliminary code ...
+    const LatexDocument *rootDoc = documents.getRootDocumentForDoc();
+    if (!rootDoc) return;
+    QStringList header = makePreviewHeader(rootDoc);
+    if (header.isEmpty()) return;
+    QString atBeginDocument = "\n";
+    QString atEndDocument = "\n";
+    BuildManager::Dvi2PngMode dvi2pngModeDerived = buildManager.guessDvi2PngMode();
+    if (dvi2pngModeDerived>=BuildManager::DPM_EMBEDDED_PDF && configManager.previewMode != ConfigManager::PM_EMBEDDED) {
+        header << "\\usepackage[active,tightpage]{preview}"
+               << "\\usepackage{varwidth}";
+        atBeginDocument = "\n\\begin{preview}\\begin{varwidth}{\\linewidth}\n";
+        atEndDocument = "\n\\end{varwidth}\\end{preview}\n";
+    }
+    header << "\\pagestyle{empty}";
+    PreviewSource ps(originalText, previewc.selectionStart().lineNumber(), previewc.selectionEnd().lineNumber(), false);
+    buildManager.preview(header.join("\n"), ps,  documents.getCompileFileName(), rootDoc->codec(), atBeginDocument, atEndDocument);
 
-	if (!addToList)
-		return;
+    if (!addToList)
+        return;
 
-	if (configManager.autoPreview == ConfigManager::AP_PREVIOUSLY) {
-		QList<QDocumentCursor> &clist = currentEditorView()->autoPreviewCursor;
-		int sid = previewc.document()->getFormatId("previewSelection");
-		for (int i = clist.size() - 1; i >= 0; i--)
-			if (clist[i].anchorLineNumber() <= ps.toLine &&
-			        clist[i].lineNumber()   >= ps.fromLine) {
-				if (sid > 0)
-					updateEmphasizedRegion(clist[i], -sid);
-				clist.removeAt(i);
-			}
+    if (configManager.autoPreview == ConfigManager::AP_PREVIOUSLY) {
+        QList<QDocumentCursor> &clist = currentEditorView()->autoPreviewCursor;
+        int sid = previewc.document()->getFormatId("previewSelection");
+        for (int i = clist.size() - 1; i >= 0; i--)
+            if (clist[i].anchorLineNumber() <= ps.toLine &&
+                    clist[i].lineNumber()   >= ps.fromLine) {
+                if (sid > 0)
+                    updateEmphasizedRegion(clist[i], -sid);
+                clist.removeAt(i);
+            }
 
-		QDocumentCursor ss = previewc.selectionStart();
-		QDocumentCursor se = previewc.selectionEnd();
-		QDocumentCursor c(ss, se);
-		c.setAutoUpdated(true);
-		currentEditorView()->autoPreviewCursor.insert(0, c);
-		// mark region
-		if (sid)
-			updateEmphasizedRegion(c, sid);
-	}
+        QDocumentCursor ss = previewc.selectionStart();
+        QDocumentCursor se = previewc.selectionEnd();
+        QDocumentCursor c(ss, se);
+        c.setAutoUpdated(true);
+        currentEditorView()->autoPreviewCursor.insert(0, c);
+        // mark region
+        if (sid)
+            updateEmphasizedRegion(c, sid);
+    }
 }
 
 QStringList Texstudio::makePreviewHeader(const LatexDocument *rootDoc)
 {
-	LatexEditorView *edView = rootDoc->getEditorView();
+    LatexEditorView *edView = rootDoc->getEditorView();
     if (!edView){
         return QStringList();
     }
-	int m_endingLine = edView->editor->document()->findLineContaining("\\begin{document}", 0, Qt::CaseSensitive);
-	if (m_endingLine < 0) return QStringList(); // can't create header
-	QStringList header;
-	for (int l = 0; l < m_endingLine; l++) {
-		const QString &line = edView->editor->document()->line(l).text();
-		int start = line.indexOf("\\input{");
-		if (start < 0) {
-			header << line;
-		} else {
-			// rewrite input to absolute paths
-			QString newLine(line);
-			start += 7;  // behind curly brace of \\input{
-			int end = newLine.indexOf('}', start);
-			if (end >= 0) {
-				QString filename(newLine.mid(start, end - start));
-				QString absPath = documents.getAbsoluteFilePath(filename);
+    int m_endingLine = edView->editor->document()->findLineContaining("\\begin{document}", 0, Qt::CaseSensitive);
+    if (m_endingLine < 0) return QStringList(); // can't create header
+    QStringList header;
+    for (int l = 0; l < m_endingLine; l++) {
+        const QString &line = edView->editor->document()->line(l).text();
+        int start = line.indexOf("\\input{");
+        if (start < 0) {
+            header << line;
+        } else {
+            // rewrite input to absolute paths
+            QString newLine(line);
+            start += 7;  // behind curly brace of \\input{
+            int end = newLine.indexOf('}', start);
+            if (end >= 0) {
+                QString filename(newLine.mid(start, end - start));
+                QString absPath = documents.getAbsoluteFilePath(filename);
 #ifdef Q_OS_WIN
-				absPath.replace('\\', '/');  // make sure the path argumment to \input uses '/' as dir separator
+                absPath.replace('\\', '/');  // make sure the path argumment to \input uses '/' as dir separator
 #endif
-				if (absPath.contains(' ')) {
-					absPath = '"' + absPath + '"';
-				}
-				newLine.replace(start, end - start, absPath);
-			}
-			header << newLine;
-		}
-	}
-	return header;
+                if (absPath.contains(' ')) {
+                    absPath = '"' + absPath + '"';
+                }
+                newLine.replace(start, end - start, absPath);
+            }
+            header << newLine;
+        }
+    }
+    return header;
 }
 
 /*!
@@ -9941,19 +9969,19 @@ QStringList Texstudio::makePreviewHeader(const LatexDocument *rootDoc)
  */
 void Texstudio::updateEmphasizedRegion(QDocumentCursor c, int sid)
 {
-	QDocument *doc = c.document();
-	QDocumentCursor ss = c.selectionStart();
-	QDocumentCursor se = c.selectionEnd();
-	for (int i = ss.anchorLineNumber(); i <= se.anchorLineNumber(); i++) {
-		int begin = i == ss.anchorLineNumber() ? ss.anchorColumnNumber() : 0;
-		int end = i == se.anchorLineNumber() ? se.anchorColumnNumber() : doc->line(i).length();
-		if (sid > 0) {
-			doc->line(i).clearOverlays(sid);
-			doc->line(i).addOverlay(QFormatRange(begin, end - begin, sid));
-		} else {
-			// remove overlay if sid <0 (removes -sid)
-			doc->line(i).clearOverlays(-sid);
-		}
+    QDocument *doc = c.document();
+    QDocumentCursor ss = c.selectionStart();
+    QDocumentCursor se = c.selectionEnd();
+    for (int i = ss.anchorLineNumber(); i <= se.anchorLineNumber(); i++) {
+        int begin = i == ss.anchorLineNumber() ? ss.anchorColumnNumber() : 0;
+        int end = i == se.anchorLineNumber() ? se.anchorColumnNumber() : doc->line(i).length();
+        if (sid > 0) {
+            doc->line(i).clearOverlays(sid);
+            doc->line(i).addOverlay(QFormatRange(begin, end - begin, sid));
+        } else {
+            // remove overlay if sid <0 (removes -sid)
+            doc->line(i).clearOverlays(-sid);
+        }
     }
 }
 /*!

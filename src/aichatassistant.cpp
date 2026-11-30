@@ -222,6 +222,12 @@ void AIChatAssistant::slotSend(bool fromToolCall)
 
     QJsonObject dd;
     dd["model"]=config->ai_preferredModel;
+
+    if(url.endsWith("/v1/messages")){
+        // anthropic compatible API, max_tokens is required
+        dd["max_tokens"]=config->ai_maxTokens;
+    }
+
     if(config->ai_provider==1){
         // check if temperature is valid
         bool ok;
@@ -240,13 +246,15 @@ void AIChatAssistant::slotSend(bool fromToolCall)
     }
     if(config->ai_streamResults){
         dd["stream"] = true;
+        m_sse.reset();
         m_timer=new QTimer();
         m_timer->setInterval(100);
         connect(m_timer,&QTimer::timeout,this,&AIChatAssistant::slotUpdateResults);
     }
     if(config->ai_useFunctions){
         // advertise available tool calls
-        QJsonArray ja_functions=makeFunctionsJsonArray();
+        bool useOpenAIFormat=!url.endsWith("/v1/messages");
+        QJsonArray ja_functions=makeFunctionsJsonArray(useOpenAIFormat);
         dd["tools"]=ja_functions;
     }
     if(ja_messages.isEmpty() and !config->ai_systemPrompt.isEmpty()){
@@ -286,14 +294,12 @@ void AIChatAssistant::slotSend(bool fromToolCall)
     QString data=jsonDoc.toJson();
     if(url.endsWith("/v1/messages")){
         // anthropic compatible API
-        dd["max_tokens"]=config->ai_maxTokens;
-
         QNetworkRequest request = QNetworkRequest(QUrl(url));
         request.setRawHeader("User-Agent", "TeXstudio Chat Assistant");
         request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
         request.setRawHeader("Accept", "application/json");
+        request.setRawHeader("x-api-key", QString("%1").arg(config->ai_apikey).toUtf8());
         request.setRawHeader("anthropic-version", "2023-06-01");
-        request.setRawHeader("X-Api-Key", QString("%1").arg(config->ai_apikey).toUtf8());
         m_reply = networkManager->post(request,data.toUtf8());
     }else{
         // openAI compatible API
@@ -436,9 +442,8 @@ void AIChatAssistant::slotSearch()
 {
      if (!m_reply || m_reply->error() != QNetworkReply::NoError) return;
      QByteArray data=m_reply->readAll();
-     QString allData(data);
-     if(allData.startsWith("data: ")){
-         updateStreamedConversation(allData);
+     if(!data.isEmpty()){
+         updateStreamedConversation(data,false);
      }
 }
 /*!
@@ -476,10 +481,9 @@ void AIChatAssistant::onRequestCompleted(QNetworkReply *nreply)
     }
     if (!nreply || nreply->error() != QNetworkReply::NoError) return;
     QByteArray data=nreply->readAll();
-    QString allData(data);
-    if(allData.isEmpty()) return; // work-around, seems to happen with mistral during multiple tool calls
-    if(allData.startsWith("data: ")){
-        updateStreamedConversation(allData);
+    if(data.isEmpty()) return; // work-around, seems to happen with mistral during multiple tool calls
+    if(nreply->header(QNetworkRequest::ContentTypeHeader).toString().startsWith("text/event-stream")){
+        updateStreamedConversation(data,true);
     }else{
         QJsonDocument doc=QJsonDocument::fromJson(data);
         QJsonObject obj=doc.object();
@@ -659,21 +663,18 @@ void AIChatAssistant::updateConversationForChatview()
 }
 /*!
  * \brief read streamed conversation and update textBrowser
- * \param allData
+ * \param data bytes read from the reply since the last call
+ * \param endOfStream true when the reply has finished
  */
-void AIChatAssistant::updateStreamedConversation(const QString &allData)
+void AIChatAssistant::updateStreamedConversation(const QByteArray &data, bool endOfStream)
 {
-    QStringList msgs=allData.split("data: ");
-    for(const QString &elem:qAsConst(msgs)){
-        QJsonDocument doc=QJsonDocument::fromJson(elem.toUtf8());
-        QJsonObject obj=doc.object();
-        QJsonArray arr=obj["choices"].toArray();
-        if(arr.size()>0){
-            QJsonObject ja_choice=arr[0].toObject();
-            QJsonObject jo_delta=ja_choice["delta"].toObject();
-            QString delta_text=jo_delta["content"].toString();
-            m_response+=delta_text;
-        }
+    // reads end anywhere, m_sse keeps a partial event until the next read completes it
+    const llm::SseCallback onEvent=[this](const llm::SseEvent &ev){
+        m_response+=streamDeltaText(ev.data);
+    };
+    m_sse.feed(std::string_view(data.constData(),static_cast<size_t>(data.size())),onEvent);
+    if(endOfStream){
+        m_sse.finish(onEvent);
     }
     // check if last message is a question
     // add a new message to conversation
@@ -689,53 +690,121 @@ void AIChatAssistant::updateStreamedConversation(const QString &allData)
     updateConversationForChatview();
 }
 /*!
+ * \brief text delta of one streamed event (openai or anthropic format)
+ */
+QString AIChatAssistant::streamDeltaText(const std::string &eventData)
+{
+    QJsonObject obj=QJsonDocument::fromJson(QByteArray::fromStdString(eventData)).object();
+    QJsonArray arr=obj["choices"].toArray();
+    if(arr.size()>0){
+        QJsonObject ja_choice=arr[0].toObject();
+        QJsonObject jo_delta=ja_choice["delta"].toObject();
+        return jo_delta["content"].toString();
+    }
+    if(obj["type"].toString()=="content_block_delta"){
+        return obj["delta"].toObject()["text"].toString();
+    }
+    return QString();
+}
+/*!
  * \brief generate json array with txs functions for AI provider
  * \return
  */
-QJsonArray AIChatAssistant::makeFunctionsJsonArray() const
+QJsonArray AIChatAssistant::makeFunctionsJsonArray(bool opanAIFormat) const
 {
     QJsonArray ja_functions;
-    for(ToolFunction tf:m_toolFunctions){
-        QJsonObject jo_functionObject;
-        jo_functionObject["type"]="function";
-        QJsonObject jo_function;
-        jo_function["name"]=tf.name;
-        jo_function["description"]=tf.description;
-        QStringList requiredParameters;
-        if(tf.parameter.isEmpty()){
-            jo_function["parameters"]=QJsonObject{
-                {"type","object"},
-                {"properties",QJsonObject()}
-            };
-        }else{
-            QJsonObject jo_properties;
-            QStringList parameters=tf.parameter.split("\n");
-            foreach(const QString &param,parameters){
-                QStringList parts=param.split(":");
-                if(parts.size()==2){
-                    QString paramName=parts[0].trimmed();
-                    if(paramName.startsWith("*")){
-                        paramName=paramName.mid(1);
-                        requiredParameters.append(paramName);
+    if(opanAIFormat){
+        for(ToolFunction tf:m_toolFunctions){
+            QJsonObject jo_functionObject;
+            jo_functionObject["type"]="function";
+            QJsonObject jo_function;
+            jo_function["name"]=tf.name;
+            jo_function["description"]=tf.description;
+            QStringList requiredParameters;
+            if(tf.parameter.isEmpty()){
+                jo_function["parameters"]=QJsonObject{
+                    {"type","object"},
+                    {"properties",QJsonObject()}
+                };
+            }else{
+                QJsonObject jo_properties;
+                QStringList parameters=tf.parameter.split("\n");
+                foreach(const QString &param,parameters){
+                    QStringList parts=param.split(":");
+                    if(parts.size()==2){
+                        QString paramName=parts[0].trimmed();
+                        if(paramName.startsWith("*")){
+                            paramName=paramName.mid(1);
+                            requiredParameters.append(paramName);
+                        }
+                        QString paramDesc=parts[1].trimmed();
+                        jo_properties[paramName]=QJsonObject{
+                            {"type","string"},
+                            {"description",paramDesc}
+                        };
                     }
-                    QString paramDesc=parts[1].trimmed();
-                    jo_properties[paramName]=QJsonObject{
-                        {"type","string"},
-                        {"description",paramDesc}
+                }
+                QJsonObject jo_params=QJsonObject{
+                    {"type","object"},
+                    {"properties",jo_properties}
+                };
+                if(!requiredParameters.isEmpty()){
+                    jo_params["required"]=QJsonArray::fromStringList(requiredParameters);
+                }
+                jo_function["parameters"]=jo_params;
+            }
+            jo_functionObject["function"]=jo_function;
+            ja_functions.append(jo_functionObject);
+        }
+    }else{
+        // antrhopic format, only name and description
+        QJsonArray ja_functions;
+        for (const ToolFunction &tf : m_toolFunctions) {
+            QJsonObject jo_tool;
+            jo_tool["name"] = tf.name;
+            jo_tool["description"] = tf.description;
+
+            QJsonObject jo_properties;
+            QJsonArray ja_required;
+
+            if (!tf.parameter.isEmpty()) {
+                const QStringList lines = tf.parameter.split("\n", Qt::SkipEmptyParts);
+                for (const QString &line : lines) {
+                    // split only on the first ':' so descriptions may contain colons
+                    const int idx = line.indexOf(':');
+                    if (idx < 0)
+                        continue;
+
+                    QString paramName = line.left(idx).trimmed();
+                    const QString paramDesc = line.mid(idx + 1).trimmed();
+
+                    if (paramName.startsWith('*')) {
+                        paramName = paramName.mid(1).trimmed();
+                        ja_required.append(paramName);
+                    }
+                    if (paramName.isEmpty())
+                        continue;
+
+                    jo_properties[paramName] = QJsonObject{
+                        {"type", "string"},
+                        {"description", paramDesc}
                     };
                 }
             }
-            QJsonObject jo_params=QJsonObject{
-                {"type","object"},
-                {"properties",jo_properties}
+
+            QJsonObject jo_schema{
+                {"type", "object"},
+                {"properties", jo_properties}
             };
-            if(!requiredParameters.isEmpty()){
-                jo_params["required"]=QJsonArray::fromStringList(requiredParameters);
-            }
-            jo_function["parameters"]=jo_params;
+            if (!ja_required.isEmpty())
+                jo_schema["required"] = ja_required;
+
+            jo_tool["input_schema"] = jo_schema;
+            ja_functions.append(jo_tool);
         }
-        jo_functionObject["function"]=jo_function;
-        ja_functions.append(jo_functionObject);
+
+        // in the request body:
+        // requestBody["tools"] = ja_tools;
     }
 
     return ja_functions;
