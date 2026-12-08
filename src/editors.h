@@ -18,6 +18,7 @@ public:
 	void insertEditor(LatexEditorView *edView, int index, bool asCurrent = true);
 	enum Position {AbsoluteFront, AbsoluteEnd, GroupFront, GroupEnd};
 	void moveEditor(LatexEditorView *edView, Position pos);
+    void fixTabPositioning();
 public slots:
 	void requestCloseEditor(LatexEditorView *edView);
 	void removeEditor(LatexEditorView *edView);
@@ -39,6 +40,8 @@ public:
     void moveAllToGroupZeroifEmpty();
     bool getSplitVertical();
     void updatePalette();
+	QString displayNameForUI(const LatexEditorView *view) const;
+	bool updateDisplayNames();
 
 signals:
 	void currentEditorChanged();
@@ -74,6 +77,8 @@ protected:
 	TxsTabWidget *tabWidgetFromEditor(LatexEditorView *edView) const;
 
 private:
+	void updateUniqueDocumentNames();
+	QHash<QString, QString> m_uniqueDocumentNames;
 	MiniSplitter *splitter;
 	QList<TxsTabWidget *> tabGroups;
 	int currentGroupIndex;

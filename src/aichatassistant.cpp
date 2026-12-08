@@ -10,7 +10,7 @@
 extern Texstudio *txsInstance;
 
 AIChatAssistant::AIChatAssistant(QWidget *parent)
-    : QDialog{parent}
+    : QWidget{parent}
 {
     config=dynamic_cast<ConfigManager *>(ConfigManagerInterface::getInstance());
 
@@ -61,6 +61,8 @@ AIChatAssistant::AIChatAssistant(QWidget *parent)
     hlBrowser->addWidget(wdgtTree);
     hlBrowser->addWidget(chatView);
 
+    wdgtTree->hide();
+
     // Set the stretch factors (30:70 ratio)
     int ratio=qRound(config->ai_splitter*100);
     hlBrowser->setStretchFactor(0, ratio);  // 30% for wdgtTree
@@ -85,6 +87,12 @@ AIChatAssistant::AIChatAssistant(QWidget *parent)
     connect(m_actInsert,&QAction::triggered,this,&AIChatAssistant::slotInsert);
     m_btInsert=new QToolButton();
     m_btInsert->setDefaultAction(m_actInsert);
+    auto *actFavorite=new QAction(this);
+    actFavorite->setIcon(getRealIcon("bookmark-new"));
+    actFavorite->setToolTip(tr("Add favourite query"));
+    connect(actFavorite,&QAction::triggered,this,&AIChatAssistant::slotAddFavourite);
+    auto *btFavorite=new QToolButton();
+    btFavorite->setDefaultAction(actFavorite);
     m_actOptions=new QAction();
     m_actOptions->setIcon(getRealIcon("configure"));
     m_actOptions->setToolTip(tr("Options"));
@@ -97,6 +105,7 @@ AIChatAssistant::AIChatAssistant(QWidget *parent)
     auto *vl=new QVBoxLayout();
     vl->addWidget(m_btSend,0,Qt::AlignTop);
     vl->addWidget(m_btInsert,0,Qt::AlignTop);
+    vl->addWidget(btFavorite,0,Qt::AlignTop);
     auto *vspacer=new QSpacerItem(20,40,QSizePolicy::Minimum,QSizePolicy::Expanding);
     vl->addSpacerItem(vspacer);
     vl->addWidget(m_btOptions,0,Qt::AlignBottom);
@@ -104,12 +113,40 @@ AIChatAssistant::AIChatAssistant(QWidget *parent)
     auto *wdgt=new QWidget();
     wdgt->setLayout(hlayout);
 
+    m_newChatMenu=new QMenu();
+    m_actShow=new QAction(tr("&Show/Hide previous conversations"));
+    connect(m_actShow,&QAction::triggered,[=](){
+        wdgtTree->setVisible(!wdgtTree->isVisible());
+    });
+    m_newChatMenu->addAction(m_actShow);
+    m_actManageFavourites=new QAction(tr("Manage favourites"),this);
+    connect(m_actManageFavourites,&QAction::triggered,this,&AIChatAssistant::slotManageFavourites);
+    m_newChatMenu->addAction(m_actManageFavourites);
+    m_newChatMenu->addSeparator();
+
+    auto *actNewChat=new QAction(this);
+    actNewChat->setIcon(getRealIcon("document-new"));
+    actNewChat->setToolTip(tr("Start a new conversation"));
+    connect(actNewChat,&QAction::triggered,this,&AIChatAssistant::clearConversation);
+    auto *btNewChat=new QToolButton();
+    btNewChat->setDefaultAction(actNewChat);
+    btNewChat->setPopupMode(QToolButton::MenuButtonPopup);
+    btNewChat->setMenu(m_newChatMenu);
+    auto *topLayout=new QHBoxLayout();
+    topLayout->setContentsMargins(0,0,0,3);
+    topLayout->addWidget(btNewChat,0,Qt::AlignLeft);
+    topLayout->addStretch();
+    auto *topWidget=new QWidget();
+    topWidget->setLayout(topLayout);
+
     auto *splt=new QSplitter();
     splt->setOrientation(Qt::Vertical);
     splt->addWidget(hlBrowser);
     splt->addWidget(wdgt);
 
     auto *ly=new QVBoxLayout();
+    ly->setSpacing(0);
+    ly->addWidget(topWidget);
     ly->addWidget(splt);
     setLayout(ly);
     setWindowTitle(tr("AI chat assistant"));
@@ -121,10 +158,16 @@ AIChatAssistant::AIChatAssistant(QWidget *parent)
 
     // register AI tool functions
     registerToolFunctions();
+
+    // load favourites
+    loadFavourites();
 }
 
 AIChatAssistant::~AIChatAssistant()
 {
+    // store favourites
+    storeFavourites();
+
     config->ai_width=width();
     config->ai_height=height();
     QList<int> sizes=hlBrowser->sizes();
@@ -133,6 +176,7 @@ AIChatAssistant::~AIChatAssistant()
         networkManager->deleteLater();
         networkManager=nullptr;
     }
+    delete m_newChatMenu;
 }
 /*!
  * \brief preset query text
@@ -200,6 +244,7 @@ void AIChatAssistant::slotSend(bool fromToolCall)
     }
     // clear previous response
     m_response.clear();
+    m_streamToolCalls.clear();
     chatmodel->clear(); // for now, show contain history
     // add question to treeWidget
     // TODO !
@@ -331,6 +376,106 @@ void AIChatAssistant::slotInsert()
 {
     if(m_response.isEmpty()) return;
     insertTextAtCursor(m_response);
+}
+/*!
+ * \brief add current query as "favourite" for easy reuse
+ */
+void AIChatAssistant::slotAddFavourite()
+{
+    QString question=leEntry->toPlainText();
+    if(question.isEmpty()){
+        return;
+    }
+    // ask for a name for the favourite
+    bool ok;
+    QString name = QInputDialog::getText(this, tr("Add favourite query"),
+                                         tr("Name for favourite query:"), QLineEdit::Normal,
+                                         question.left(20), &ok);
+    if (ok && !name.isEmpty()) {
+        FavouriteQuery fq;
+        fq.title=name;
+        fq.query=question;
+        m_favouriteQueries.append(fq);
+        updateFavouriteMenu();
+    }
+}
+
+void AIChatAssistant::slotManageFavourites()
+{
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Manage favourites"));
+
+    auto *table=new QTableWidget(&dlg);
+    table->setColumnCount(2);
+    table->setHorizontalHeaderLabels({tr("Title"),tr("Query")});
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->setAlternatingRowColors(true);
+    table->horizontalHeader()->setStretchLastSection(true);
+    table->setDragDropMode(QAbstractItemView::InternalMove);
+
+    table->setRowCount(m_favouriteQueries.size());
+    for(int row=0;row<m_favouriteQueries.size();++row){
+        table->setItem(row,0,new QTableWidgetItem(m_favouriteQueries.at(row).title));
+        table->setItem(row,1,new QTableWidgetItem(m_favouriteQueries.at(row).query));
+    }
+
+    auto *moveUp=new QPushButton(tr("Move up"),&dlg);
+    auto *moveDown=new QPushButton(tr("Move down"),&dlg);
+    auto *remove=new QPushButton(tr("Remove"),&dlg);
+    auto *controls=new QHBoxLayout();
+    controls->addWidget(moveUp);
+    controls->addWidget(moveDown);
+    controls->addWidget(remove);
+    controls->addStretch();
+
+    auto moveRow=[table](int offset){
+        const int row=table->currentRow();
+        const int target=row+offset;
+        if(row<0 || target<0 || target>=table->rowCount()){
+            return;
+        }
+        for(int column=0;column<table->columnCount();++column){
+            QTableWidgetItem *item=table->takeItem(row,column);
+            table->setItem(row,column,table->takeItem(target,column));
+            table->setItem(target,column,item);
+        }
+        table->selectRow(target);
+    };
+    connect(moveUp,&QPushButton::clicked,[moveRow](){ moveRow(-1); });
+    connect(moveDown,&QPushButton::clicked,[moveRow](){ moveRow(1); });
+    connect(remove,&QPushButton::clicked,[table](){
+        const int row=table->currentRow();
+        if(row>=0){
+            table->removeRow(row);
+        }
+    });
+
+    auto *buttonBox=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dlg);
+    connect(buttonBox,&QDialogButtonBox::accepted,[this,&dlg,table](){
+        QList<FavouriteQuery> favourites;
+        for(int row=0;row<table->rowCount();++row){
+            const QString title=table->item(row,0)->text().trimmed();
+            const QString query=table->item(row,1)->text();
+            if(title.isEmpty() || query.isEmpty()){
+                QMessageBox::warning(&dlg,tr("Invalid favourite"),
+                                     tr("Favourite titles and queries must not be empty."));
+                return;
+            }
+            favourites.append({title,query});
+        }
+        m_favouriteQueries=favourites;
+        updateFavouriteMenu();
+        dlg.accept();
+    });
+    connect(buttonBox,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+
+    auto *layout=new QVBoxLayout(&dlg);
+    layout->addWidget(table);
+    layout->addLayout(controls);
+    layout->addWidget(buttonBox);
+    dlg.resize(600,350);
+    dlg.exec();
 }
 
 void AIChatAssistant::slotCopyText()
@@ -481,9 +626,24 @@ void AIChatAssistant::onRequestCompleted(QNetworkReply *nreply)
     }
     if (!nreply || nreply->error() != QNetworkReply::NoError) return;
     QByteArray data=nreply->readAll();
-    if(data.isEmpty()) return; // work-around, seems to happen with mistral during multiple tool calls
-    if(nreply->header(QNetworkRequest::ContentTypeHeader).toString().startsWith("text/event-stream")){
+    const bool isStream=nreply->header(QNetworkRequest::ContentTypeHeader).toString().startsWith("text/event-stream");
+    if(data.isEmpty() && !isStream) return; // work-around, seems to happen with mistral during multiple tool calls
+    if(isStream){
+        // data may be empty as slotUpdateResults has already read everything, still the stream needs to be finished
         updateStreamedConversation(data,true);
+        if(!m_streamToolCalls.isEmpty() && config->ai_useFunctions){
+            QJsonArray ja_toolCalls;
+            for(const QJsonObject &tc:std::as_const(m_streamToolCalls)){
+                ja_toolCalls.append(tc);
+            }
+            m_streamToolCalls.clear();
+            nreply->deleteLater();
+            m_reply=nullptr;
+            QJsonObject jo_message;
+            jo_message["tool_calls"]=ja_toolCalls;
+            handleToolCall(jo_message);
+            return;
+        }
     }else{
         QJsonDocument doc=QJsonDocument::fromJson(data);
         QJsonObject obj=doc.object();
@@ -654,6 +814,7 @@ void AIChatAssistant::updateConversationForChatview()
         if(role=="user"){
             addMessage(cnt,Sender::Me);
         }else if(role=="assistant"){
+            if(obj["content"].toString().isEmpty()) continue;
             if(!obj.contains("tool_calls") || obj["tool_calls"].toArray().isEmpty()){
                 // only normal answers
                 addMessage(cnt,Sender::Them);
@@ -671,10 +832,14 @@ void AIChatAssistant::updateStreamedConversation(const QByteArray &data, bool en
     // reads end anywhere, m_sse keeps a partial event until the next read completes it
     const llm::SseCallback onEvent=[this](const llm::SseEvent &ev){
         m_response+=streamDeltaText(ev.data);
+        collectStreamToolCalls(ev.data);
     };
     m_sse.feed(std::string_view(data.constData(),static_cast<size_t>(data.size())),onEvent);
     if(endOfStream){
         m_sse.finish(onEvent);
+    }
+    if(!m_streamToolCalls.isEmpty() && m_response.isEmpty()){
+        return; // pure tool call, handled when the stream has finished
     }
     // check if last message is a question
     // add a new message to conversation
@@ -688,6 +853,49 @@ void AIChatAssistant::updateStreamedConversation(const QByteArray &data, bool en
     ja_message["content"]=m_response;
     ja_messages.append(ja_message);
     updateConversationForChatview();
+}
+/*!
+ * \brief accumulate tool call fragments of one streamed event (openai or anthropic format)
+ */
+void AIChatAssistant::collectStreamToolCalls(const std::string &eventData)
+{
+    QJsonObject obj=QJsonDocument::fromJson(QByteArray::fromStdString(eventData)).object();
+    QJsonArray arr=obj["choices"].toArray();
+    if(arr.size()>0){
+        const QJsonArray ja_calls=arr[0].toObject()["delta"].toObject()["tool_calls"].toArray();
+        for(const QJsonValue &v:ja_calls){
+            QJsonObject call=v.toObject();
+            const int index=call["index"].toInt(0);
+            QJsonObject &tc=m_streamToolCalls[index];
+            QJsonObject fn=tc["function"].toObject();
+            const QJsonObject dfn=call["function"].toObject();
+            if(call.contains("id")&&!call["id"].toString().isEmpty()) tc["id"]=call["id"];
+            tc["type"]="function";
+            if(!dfn["name"].toString().isEmpty()) fn["name"]=fn["name"].toString()+dfn["name"].toString();
+            fn["arguments"]=fn["arguments"].toString()+dfn["arguments"].toString();
+            tc["function"]=fn;
+        }
+        return;
+    }
+    const QString type=obj["type"].toString();
+    const int index=obj["index"].toInt(0);
+    if(type=="content_block_start"){
+        const QJsonObject block=obj["content_block"].toObject();
+        if(block["type"].toString()=="tool_use"){
+            QJsonObject &tc=m_streamToolCalls[index];
+            tc["id"]=block["id"];
+            tc["type"]="function";
+            tc["function"]=QJsonObject{{"name",block["name"]},{"arguments",QString()}};
+        }
+    }else if(type=="content_block_delta"){
+        const QJsonObject delta=obj["delta"].toObject();
+        if(delta["type"].toString()=="input_json_delta"&&m_streamToolCalls.contains(index)){
+            QJsonObject &tc=m_streamToolCalls[index];
+            QJsonObject fn=tc["function"].toObject();
+            fn["arguments"]=fn["arguments"].toString()+delta["partial_json"].toString();
+            tc["function"]=fn;
+        }
+    }
 }
 /*!
  * \brief text delta of one streamed event (openai or anthropic format)
@@ -1155,10 +1363,10 @@ QString AIChatAssistant::tfReplaceSelectedText(const QString arg) const
         QDocumentCursor cursor=ed->cursor();
         if(cursor.hasSelection()){
             cursor.replaceSelectedText(text);
-            return "operation:success";
+            return "operation:success. Replaced selected text:"+text;
         }else{
             cursor.insertText(text);
-            return "operation:success";
+            return "operation:success. Inserted text:"+text;
         }
     }
     return "operation:failed, no editor";
@@ -1172,22 +1380,11 @@ QString AIChatAssistant::tfReplaceSelectedText(const QString arg) const
  */
 QMap<QString, int> AIChatAssistant::retrieveToolArguments(const QString &parameter) const
 {
-    QString argument=parameter.mid(1,parameter.length()-2); // remove braces
-    QStringList parts=argument.split(",");
+    QJsonDocument doc=QJsonDocument::fromJson(parameter.toUtf8());
+    QJsonObject obj=doc.object();
     QMap<QString, int> args;
-    for(const QString &part:parts){
-        QStringList kv=part.split(":");
-        if(kv.size()==2){
-            QString key=kv[0].trimmed();
-            key=key.mid(1,key.length()-2); // remove quotes
-            bool ok;
-            QString val=kv[1].trimmed();
-            val=val.mid(1,val.length()-2); // remove quotes
-            int value=val.toInt(&ok);
-            if(ok){
-                args[key]=value;
-            }
-        }
+    for(auto it=obj.begin();it!=obj.end();++it){
+        args[it.key()]=it.value().toInt(-1);
     }
     return args;
 }
@@ -1199,18 +1396,11 @@ QMap<QString, int> AIChatAssistant::retrieveToolArguments(const QString &paramet
  */
 QMap<QString, QString> AIChatAssistant::retrieveToolArgumentsString(const QString &parameter) const
 {
-    QString argument=parameter.mid(1,parameter.length()-2); // remove braces
-    QStringList parts=argument.split(",");
+    QJsonDocument doc=QJsonDocument::fromJson(parameter.toUtf8());
+    QJsonObject obj=doc.object();
     QMap<QString, QString> args;
-    for(const QString &part:parts){
-        QStringList kv=part.split(":");
-        if(kv.size()==2){
-            QString key=kv[0].trimmed();
-            key=key.mid(1,key.length()-2); // remove quotes
-            QString val=kv[1].trimmed();
-            val=val.mid(1,val.length()-2); // remove quotes
-            args[key]=val;
-        }
+    for(auto it=obj.begin();it!=obj.end();++it){
+        args[it.key()]=it.value().toString();
     }
     return args;
 }
@@ -1235,6 +1425,73 @@ void AIChatAssistant::registerToolFunctions()
     m_toolFunctions<<ToolFunction{"find_text","Find text in current document and return first position (line,column,length) after the current cursor position. The result is also selected with the current cursor.","*text:search text,withinCurrentSelection:true is search is limited to current selected text",[this](QString input) { return this->tfFindText(input); }};
     m_toolFunctions<<ToolFunction{"find_regexp","Find regular expression in current document and return first position (line,column,length) after the current cursor position. The result is also selected with the current cursor. Submatches are also returned","*text:search text that contains a regular expression\nwithinCurrentSelection:true is search is limited to current selected text",[this](QString input) { return this->tfFindText(input,true); }};
     m_toolFunctions<<ToolFunction{"replace_selected_text","Replace selected text with given text. If no text is selected, insert given text at current cursor position","*text:text to replace with",[this](QString input) { return this->tfReplaceSelectedText(input); }};
+}
+/*!
+ * \brief load query favourites from file
+ */
+void AIChatAssistant::loadFavourites()
+{
+    QString fn=config->configBaseDir+"/ai_conversation/favourites.json";
+    QFile file(fn);
+    if(file.open(QIODevice::ReadOnly)){
+        QByteArray data=file.readAll();
+        QJsonDocument doc=QJsonDocument::fromJson(data);
+        QJsonObject obj=doc.object();
+        QJsonArray ja_favourites=obj["favourites"].toArray();
+        foreach(const QJsonValue &val,ja_favourites){
+            QJsonObject jo=val.toObject();
+            FavouriteQuery fq;
+            fq.title=jo["title"].toString();
+            fq.query=jo["query"].toString();
+            m_favouriteQueries.append(fq);
+        }
+    }
+    updateFavouriteMenu();
+}
+
+/*!
+ * \brief save all favourites to a file for later reuse
+ * Use simple json format
+ */
+void AIChatAssistant::storeFavourites()
+{
+    QString fn=config->configBaseDir+"/ai_conversation/favourites.json";
+    QJsonObject dd;
+    QJsonArray ja_favourites;
+    foreach(FavouriteQuery fq,m_favouriteQueries){
+        QJsonObject jo_favourite;
+        jo_favourite["title"]=fq.title;
+        jo_favourite["query"]=fq.query;
+        ja_favourites.append(jo_favourite);
+    }
+    dd["favourites"]=ja_favourites;
+
+    QJsonDocument jsonDoc(dd);
+    QString data=jsonDoc.toJson();
+    writeToFile(fn,data);
+}
+
+/*!
+ * \brief update Favourite Menu in new chat button
+ */
+void AIChatAssistant::updateFavouriteMenu()
+{
+    m_newChatMenu->clear();
+    m_newChatMenu->addAction(m_actShow);
+    m_newChatMenu->addAction(m_actManageFavourites);
+    m_newChatMenu->addSeparator();
+    // fill with favourites
+    foreach(FavouriteQuery fq,m_favouriteQueries){
+        QAction *act=new QAction(fq.title,m_newChatMenu);
+        act->setData(fq.query);
+        connect(act,&QAction::triggered,[this,act](){
+            QString query=act->data().toString();
+            clearConversation();
+            leEntry->setText(query);
+            slotSend();
+        });
+        m_newChatMenu->addAction(act);
+    }
 }
 
 /*! TODO

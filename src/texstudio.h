@@ -165,6 +165,7 @@ private:
 	QToolBar *centralToolBar;
     QDockWidget *m_firstDockWidget = nullptr;
     QAction *m_toggleDocksAction;
+    QAction *m_toggleAIDocksAction;
 	SymbolListModel *symbolListModel;
 	SymbolWidget *symbolWidget;
     QTreeView *fileView; ///< file explorer in docks
@@ -720,7 +721,9 @@ protected:
 	UserMenuDialog *userMacroDialog;
 	QComboBox *cmbLog;
 
-    AIChatAssistant *aiChatDlg = nullptr;
+    AIChatAssistant *aiChatWdg = nullptr;
+    QDockWidget *aiChatDockWidget = nullptr;
+    QDialog *aiChatDlg = nullptr;
 
 	QStringList m_columnCutBuffer;
 
@@ -777,7 +780,7 @@ public:
 
 	static void recoverFromCrash();
 
-    QDockWidget* addDock(const QString &name, const QString &iconName, const QString &title, QWidget *wgt);
+    QDockWidget* addDock(const QString &name, const QString &iconName, const QString &title, QWidget *wgt,bool addLeft=true);
 
 public slots:
 	void threadCrashed();
@@ -792,6 +795,7 @@ public slots:
 	void openBugsAndFeatures();
     void maniplateDockingTabBars();
     void toggleDocks(bool visible);
+    void toggleAIDocks(bool visible);
     void resetDocks();
     void toggleDockVisibility();
     void updateDockVisibility(bool visible);
@@ -804,6 +808,7 @@ signals:
 	void infoFileSaved(const QString &filename,const int checkin = 0); ///< signal that a file has been saved. Used for scripts as trigger.
 	void infoFileClosed(); ///< signal that a file has been closed. Used for scripts as trigger.
 	void infoAfterTypeset(); ///< signal that a file has been compiled. Used for scripts as trigger.
+    void infoTxsQuit(); ///< signal that txs is about to quit. Used for scripts as trigger.
 	void imgPreview(const QString &fn);
 };
 

@@ -6,14 +6,15 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QJsonArray>
+#include <QJsonObject>
+#include <QMap>
 #include "chatdelegate.h"
 #include "llm/llm_stream.hpp"
 
-class AIChatAssistant : public QDialog
+class AIChatAssistant : public QWidget
 {
     Q_OBJECT
 public:
-    static QString streamDeltaText(const std::string &eventData);
     explicit AIChatAssistant(QWidget *parent = nullptr);
     ~AIChatAssistant() override;
 
@@ -21,6 +22,7 @@ public:
     void clearConversation();
     void executeQuery();
 
+    static QString streamDeltaText(const std::string &eventData);
 signals:
     void insertText(QString text);
     void executeMacro(QString script);
@@ -28,6 +30,8 @@ signals:
 private slots:
     void slotSend(bool fromToolCall=false);
     void slotInsert();
+    void slotAddFavourite();
+    void slotManageFavourites();
     void slotCopyText();
     void slotOptions();
     void slotSearch();
@@ -53,8 +57,12 @@ protected:
     QListView *chatView;
     QStandardItemModel *chatmodel;
     QSplitter *hlBrowser;
+    QAction *m_actShow;
+    QAction *m_actManageFavourites;
+    QMenu *m_newChatMenu;
 
     QString m_response;
+    QMap<int,QJsonObject> m_streamToolCalls; // tool calls assembled from streamed deltas
     QString m_conversationFileName;
 
     QJsonArray ja_messages;
@@ -72,6 +80,7 @@ protected:
     void updateStreamedConversation(const QByteArray &data, bool endOfStream);
     QJsonArray makeFunctionsJsonArray(bool opanAIFormat=true) const;
     void handleToolCall(QJsonObject jo);
+    void collectStreamToolCalls(const std::string &eventData);
 
     void addMessage (const QString &text, Sender sender);
     void insertTextAtCursor(const QString &text);
@@ -106,6 +115,18 @@ protected:
      * \brief register functions as tools for AI provider
      */
     void registerToolFunctions();
+
+    // handle favourite queries
+    struct FavouriteQuery
+    {
+        QString title;
+        QString query;
+    };
+    QList<FavouriteQuery> m_favouriteQueries;
+
+    void loadFavourites();
+    void storeFavourites();
+    void updateFavouriteMenu();
 };
 
 #endif // AICHATASSISTANT_H
