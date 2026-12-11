@@ -879,6 +879,7 @@
 <file>completion/class-ltxguide.cwl</file>
 <file>completion/class-ltxguidex.cwl</file>
 <file>completion/class-ltx-talk.cwl</file>
+<file>completion/class-luatufte.cwl</file>
 <file>completion/class-maabook.cwl</file>
 <file>completion/class-matapli.cwl</file>
 <file>completion/class-mcmthesis.cwl</file>
@@ -2430,6 +2431,7 @@
 <file>completion/luatikz.cwl</file>
 <file>completion/luatodonotes.cwl</file>
 <file>completion/luatruthtable.cwl</file>
+<file>completion/luatufte-biblio.cwl</file>
 <file>completion/lua-typo.cwl</file>
 <file>completion/lua-ul.cwl</file>
 <file>completion/lua-unicode-math.cwl</file>
