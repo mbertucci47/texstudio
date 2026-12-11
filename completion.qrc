@@ -4478,6 +4478,7 @@
 <file>completion/xepersian.cwl</file>
 <file>completion/xepersian-hm.cwl</file>
 <file>completion/xepersian-multiplechoice.cwl</file>
+<file>completion/xeroemoji.cwl</file>
 <file>completion/xesearch.cwl</file>
 <file>completion/xespotcolor.cwl</file>
 <file>completion/xetex.cwl</file>
