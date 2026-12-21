@@ -160,7 +160,8 @@ public:
             }
             bool inMath=false;
             bool isPotentialMathCommand=(cw.environmentRestriction.isEmpty() || cw.environmentRestriction=="math" );
-            if(cw.lines.size()==1 && isPotentialMathCommand && completer->latexParser.possibleCommands["math"].contains(cwCmd)){
+            LatexDocument *doc = qobject_cast<LatexDocument *>(editor->document());
+            if(cw.lines.size()==1 && isPotentialMathCommand && doc->lp->possibleCommands["math"].contains(cwCmd)){
                 LatexEditorView *view = editor->property("latexEditor").value<LatexEditorView *>();
                 Q_ASSERT(view);
                 inMath=view->isInMathHighlighting(cursor);
@@ -188,7 +189,7 @@ public:
 			//  cursor.setColumnNumber(curStart);
 			CodeSnippet::PlaceholderMode phMode = (LatexCompleter::config && LatexCompleter::config->usePlaceholders) ? CodeSnippet::PlacehodersActive : CodeSnippet::PlaceholdersRemoved;
 
-            if(cw.lines.size()==1 && isPotentialMathCommand && completer->latexParser.possibleCommands["math"].contains(cwCmd)){
+            if(cw.lines.size()==1 && isPotentialMathCommand && doc->lp->possibleCommands["math"].contains(cwCmd)){
                 if(!inMath && LatexCompleter::config && LatexCompleter::config->autoInsertMathDelimiters){
                     // add $$ to mathcommand outsiode math env
                     cw.lines.first().prepend(LatexCompleter::config->startMathDelimiter);
@@ -301,6 +302,17 @@ public:
                 for (int j = curWordLength; (j < my_curWord.length() && j < myResult.length()); j++) {
                     if (myResult[j] != my_curWord[j]) {
                         myResult = myResult.left(j);
+                    }
+                }
+                // special approach if wordlist is smaller than 10 entries
+                if(words.count()<10){
+                    //recheck with entry 0 (most recently used)
+                    //shorten to common prefix with word[0]
+                    my_curWord = words.at(0).word;
+                    for (int j = curWordLength; (j < my_curWord.length() && j < myResult.length()); j++) {
+                        if (myResult[j] != my_curWord[j]) {
+                            myResult = myResult.left(j);
+                        }
                     }
                 }
             }

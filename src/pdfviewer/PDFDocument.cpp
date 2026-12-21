@@ -771,7 +771,6 @@ PDFWidget::PDFWidget(bool embedded)
 	dpi = globalConfig->dpi;
 	if (dpi <= 0) dpi = 72; //it crashes if dpi=0
 
-    setBackgroundRole(QPalette::Dark);
 	setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
 	setFocusPolicy(embedded ? Qt::NoFocus : Qt::StrongFocus);
 	setScaledContents(true);
@@ -964,9 +963,10 @@ void PDFWidget::paintEvent(QPaintEvent *event)
 	PDFDocument *doc = getPDFDocument();
 	if (!doc || !doc->renderManager)
 		return;
-    if (pages.size() > 0 && (realPageIndex != imagePage || qAbs(newDpi/imageDpi-1.0)>0.001 || newRect != imageRect || forceUpdate)) {
-		painter.setBrush(QApplication::palette().color(QPalette::Dark));
-		painter.setPen(QApplication::palette().color(QPalette::Dark));
+	if (pages.size() > 0 && (realPageIndex != imagePage || qAbs(newDpi/imageDpi-1.0)>0.001 || newRect != imageRect || forceUpdate)) {
+        QColor bgColor = palette().color(QPalette::Dark);
+		painter.setBrush(bgColor);
+		painter.setPen(bgColor);
 		if (gridx <= 1 && gridy <= 1) {
 			int pageNr = pages.first();
 			QRect drawTo = pageRect(pageNr);
@@ -3051,7 +3051,6 @@ PDFScrollArea *PDFWidget::getScrollArea() const
         return nullptr;
 }
 
-
 //#pragma mark === PDFDocument ===
 
 QList<PDFDocument *> PDFDocument::docList;
@@ -3100,6 +3099,7 @@ PDFDocument::PDFDocument(PDFDocumentConfig *const pdfConfig, bool embedded)
     if (embeddedMode && globalConfig->autoHideToolbars) {
         setAutoHideToolbars(true);
     }
+    updatePdfCanvasColor();
 }
 
 PDFDocument::~PDFDocument()
@@ -3346,6 +3346,7 @@ void PDFDocument::loadSyncIcons()
 void PDFDocument::reloadSettings()
 {
 	if (embeddedMode) setAutoHideToolbars(globalConfig->autoHideToolbars);
+	updatePdfCanvasColor();
 }
 /*!
  * \brief initialize PDF window/widget
@@ -3652,7 +3653,9 @@ void PDFDocument::init(bool embedded)
 	if (embedded)
 		dw->hide();
 	addDockWidget(Qt::LeftDockWidgetArea, dw);
-	menuShow->addAction(dw->toggleViewAction());
+    act=dw->toggleViewAction();
+    menuShow->addAction(act);
+    retrieveShortcutForAction(act,"pdf/window/show/toggleoutline");
 	connect(this, SIGNAL(documentLoaded()), dw, SLOT(documentLoaded()));
 	connect(this, SIGNAL(documentClosed()), dw, SLOT(documentClosed()));
     connect(pdfWidget, SIGNAL(changedPage(int,bool)), dw, SLOT(pageChanged(int)));
@@ -3660,7 +3663,9 @@ void PDFDocument::init(bool embedded)
 	dw = dwInfo = new PDFInfoDock(this);
 	dw->hide();
 	addDockWidget(Qt::LeftDockWidgetArea, dw);
-	menuShow->addAction(dw->toggleViewAction());
+    act=dw->toggleViewAction();
+    menuShow->addAction(act);
+    retrieveShortcutForAction(act,"pdf/window/show/toggleinfo");
 	connect(this, SIGNAL(documentLoaded()), dw, SLOT(documentLoaded()));
 	connect(this, SIGNAL(documentClosed()), dw, SLOT(documentClosed()));
     connect(pdfWidget, SIGNAL(changedPage(int,bool)), dw, SLOT(pageChanged(int)));
@@ -3671,12 +3676,16 @@ void PDFDocument::init(bool embedded)
     connect(dwSearch, SIGNAL(search(bool,bool)),  SLOT(search(bool,bool)));
     connect(dwSearch, SIGNAL(visibilityChanged(bool)),  SLOT(clearHightlight(bool)));
 	addDockWidget(Qt::BottomDockWidgetArea, dw);
-	menuShow->addAction(dw->toggleViewAction());
+    act=dw->toggleViewAction();
+    menuShow->addAction(act);
+    retrieveShortcutForAction(act,"pdf/window/show/togglesearch");
 
 	dw = dwFonts = new PDFFontsDock(this);
 	dw->hide();
 	addDockWidget(Qt::BottomDockWidgetArea, dw);
-	menuShow->addAction(dw->toggleViewAction());
+    act=dw->toggleViewAction();
+    menuShow->addAction(act);
+    retrieveShortcutForAction(act,"pdf/window/show/togglefonts");
 	connect(this, SIGNAL(documentLoaded()), dw, SLOT(documentLoaded()));
 	connect(this, SIGNAL(documentClosed()), dw, SLOT(documentClosed()));
 	connect(pdfWidget, SIGNAL(changedPage(int, bool)), dw, SLOT(pageChanged(int)));
@@ -3684,7 +3693,9 @@ void PDFDocument::init(bool embedded)
 	dw = dwOverview = new PDFOverviewDock(this);
 	dw->hide();
 	addDockWidget(Qt::LeftDockWidgetArea, dw);
-	menuShow->addAction(dw->toggleViewAction());
+    act=dw->toggleViewAction();
+    menuShow->addAction(act);
+    retrieveShortcutForAction(act,"pdf/window/show/toggleoverview");
 	connect(this, SIGNAL(documentLoaded()), dw, SLOT(documentLoaded()));
 	connect(this, SIGNAL(documentClosed()), dw, SLOT(documentClosed()));
 	connect(pdfWidget, SIGNAL(changedPage(int, bool)), dw, SLOT(pageChanged(int)));
@@ -3692,7 +3703,9 @@ void PDFDocument::init(bool embedded)
 	dw = dwClock = new PDFClockDock(this);
 	dw->hide();
 	addDockWidget(Qt::BottomDockWidgetArea, dw);
-	menuShow->addAction(dw->toggleViewAction());
+    act=dw->toggleViewAction();
+    menuShow->addAction(act);
+    retrieveShortcutForAction(act,"pdf/window/show/toggleclock");
     connect(pdfWidget, SIGNAL(changedPage(int,bool)), dw, SLOT(pageChanged(int)));
     connect(pdfWidget, SIGNAL(changedPage(int,bool)), dw, SLOT(update()));
 
@@ -3759,8 +3772,33 @@ void PDFDocument::changeEvent(QEvent *event)
 		setWindowTitle(title);
 		if (pdfWidget && pdfWidget->isVisible())
 			pdfWidget->updateStatusBar();
-	} else
+	} else {
 		QMainWindow::changeEvent(event);
+	}
+}
+/*!
+ * \brief set background color for scrollarea and pdfwidget
+ * Scrollarea background color is used as canvas color for pdfwidget. This allows to set a custom color for the pdf canvas.
+ * Scrollarea is used for empty pdf otherwise pdfWidget is used.
+ */
+void PDFDocument::updatePdfCanvasColor()
+{
+    ConfigManagerInterface *conf = ConfigManagerInterface::getInstance();
+    QString colorName = conf ? conf->getOption("Preview/PdfCanvasColor").toString().trimmed() : QString();
+#if (QT_VERSION >= QT_VERSION_CHECK(6, 4, 0))
+    bool hasCustomColor = !colorName.isEmpty() && QColor::isValidColorName(colorName);
+    QColor bgColor = hasCustomColor ? QColor(colorName) : QApplication::palette().color(QPalette::Dark);
+#else
+    QColor bgColor = QColor(colorName);
+    if(!bgColor.isValid()){
+        QApplication::palette().color(QPalette::Dark);
+    }
+#endif
+
+
+    QPalette pal=scrollArea->palette();
+    pal.setColor(QPalette::Dark, bgColor);
+    scrollArea->setPalette(pal);
 }
 
 void PDFDocument::sideBySide()
@@ -4459,6 +4497,28 @@ void PDFDocument::loadSyncData()
 	else {
 		statusBar()->showMessage(tr("SyncTeX: \"%1\"").arg(QDir::toNativeSeparators(scanner.synctexFilename())), 3000);
 	}
+}
+/*!
+ * \brief for window/show/toggle actions retrieve the shortcut from configmanager and set it to the action
+ * Set the action to the correct name and then checks if a shortcut has been defined.
+ * \param act
+ * \param id
+ */
+void PDFDocument::retrieveShortcutForAction(QAction *act, QString id)
+{
+    ConfigManager *configManager=dynamic_cast<ConfigManager *>(ConfigManager::getInstance());
+    if(configManager){
+        act->setObjectName(id);
+        act->setParent(menuroot);
+        for(int i=0;i<configManager->managedMenuNewShortcuts.size();++i){
+            QPair<QString,QString>elem=configManager->managedMenuNewShortcuts[i];
+            QString shortcut_id=elem.first;
+            if(shortcut_id.startsWith(id)){
+                QString ks=elem.second;
+                act->setShortcut(QKeySequence(ks));
+            }
+        }
+    }
 }
 
 void PDFDocument::syncClick(int pageIndex, const QPointF &pos, bool activate)
